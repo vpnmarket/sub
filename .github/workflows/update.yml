@@ -1,0 +1,19 @@
+name: update-sub
+on:
+  schedule:
+    - cron: "0 */7 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 rename_subs.py --name "Telegram: @vpnbaz"
+      - run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          git commit -m "update" || exit 0
+          git push
