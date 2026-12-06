@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 rename_subs.py --name "Telegram: @vpnbaz"
+      - run: 'python3 rename_subs.py --name "Telegram: @vpnbaz"'
       - run: |
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
