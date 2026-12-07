@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fetch the Mahsa subscription lists, rename every server, write a base64 sub."""
-import argparse, base64, os, re, sys, urllib.parse, urllib.request
+import argparse, base64, re, sys, urllib.parse, urllib.request
 
 BASE = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/"
 MASTER = "https://raw.githubusercontent.com/hiddify/hiddify-app/refs/heads/main/test.configs/mahsa"
@@ -62,4 +62,8 @@ def main():
             except Exception as e:
                 print("  bad line skipped:", e, file=sys.stderr)
     open(a.out, "w").write(base64.b64encode("\n".join(out).encode()).decode())
-    print("total", l
+    print("total", len(out), "->", a.out)
+
+
+if __name__ == "__main__":
+    main()
