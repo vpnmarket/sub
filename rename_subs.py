@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Fetch the Mahsa subscription lists, rename every server to a fixed name,
-and write the result to text files.
-
-Usage:   python3 rename_subs.py
-Output:  configs_renamed.txt   (one config per line)
-         sub_base64.txt        (same list, base64 - usable as a subscription body)
-Optional: python3 rename_subs.py --name "Telegram: @vpnbaz" --local DIR
-          (--local reads sub files from DIR instead of downloading them)
-"""
+"""Fetch the Mahsa subscription lists, rename every server, write a base64 sub."""
 import argparse, base64, os, re, sys, urllib.parse, urllib.request
 
 BASE = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/"
-FILES = [f"{op}/sub_{i}.txt" for op in ("mci", "mtn") for i in range(1, 5)]
+MASTER = "https://raw.githubusercontent.com/hiddify/hiddify-app/refs/heads/main/test.configs/mahsa"
+FALLBACK = [BASE + f"{op}/sub_{i}.txt" for op in ("mci", "mtn") for i in range(1, 5)]
 SCHEMES = ("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "hysteria://")
+
+
+def discover():
+    try:
+        txt = urllib.request.urlopen(MASTER, timeout=60).read().decode("utf-8", "ignore")
+        urls = [l.strip() for l in txt.splitlines() if l.strip().startswith("http")]
+        if urls:
+            return urls
+    except Exception as e:
+        print("master list failed, using fallback:", e, file=sys.stderr)
+    return FALLBACK
 
 
 def b64d(s):
@@ -30,12 +34,8 @@ def rename(line, name):
     return base + "#" + urllib.parse.quote(name, safe="")
 
 
-def load(path, local):
-    if local:
-        raw = open(os.path.join(local, path.replace("/", "_")), "rb").read()
-    else:
-        raw = urllib.request.urlopen(BASE + path, timeout=60).read()
-    raw = raw.strip()
+def load(url):
+    raw = urllib.request.urlopen(url, timeout=60).read().strip()
     try:
         text = b64d(raw.decode()).decode("utf-8")
     except Exception:
@@ -46,26 +46,20 @@ def load(path, local):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="Telegram: @vpnbaz")
-    ap.add_argument("--local")
-    ap.add_argument("--files", nargs="*", default=FILES)
+    ap.add_argument("--out", default="vpnbaz")
     a = ap.parse_args()
     out = []
-    for f in a.files:
+    for u in discover():
         try:
-            lines = load(f, a.local)
+            lines = load(u)
         except Exception as e:
-            print("skip", f, e, file=sys.stderr)
+            print("skip", u, e, file=sys.stderr)
             continue
-        print(f, len(lines), "configs")
+        print(u, len(lines), "configs")
         for l in lines:
             try:
                 out.append(rename(l, a.name))
             except Exception as e:
                 print("  bad line skipped:", e, file=sys.stderr)
-    open("configs_renamed.txt", "w", encoding="utf-8").write("\n".join(out) + "\n")
-    open("sub_base64.txt", "w").write(base64.b64encode("\n".join(out).encode()).decode())
-    print("total", len(out), "-> configs_renamed.txt, sub_base64.txt")
-
-
-if __name__ == "__main__":
-    main()
+    open(a.out, "w").write(base64.b64encode("\n".join(out).encode()).decode())
+    print("total", l
