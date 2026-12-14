@@ -69,7 +69,7 @@ def rename(line, name, geo=None):
     line = line.strip()
     flag = find_flag(line)
     if not flag and geo:
-        flag = geo.get(host_of(line), "")
+        flag = geo.get(line, "")
     label = (flag + " " + name) if flag else name
     if line.startswith("vmess://"):
         txt = b64d(line[8:]).decode("utf-8")
@@ -153,45 +153,109 @@ def load_cloudflare():
 
 
 def resolve(host):
+    """All IPs of a host name (IPv4 first); [] when it does not resolve."""
     try:
-        return ipaddress.ip_address(host)
+        return [ipaddress.ip_address(host)]
     except ValueError:
         pass
     try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-        ips = [ipaddress.ip_address(i[4][0]) for i in infos]
-        v4 = [x for x in ips if x.version == 4]
-        return (v4 or ips)[0]
+        out = []
+        for i in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP):
+            ip = ipaddress.ip_address(i[4][0].split("%")[0])
+            if ip not in out:
+                out.append(ip)
+        return sorted(out, key=lambda x: x.version)
     except Exception:
-        return None
+        return []
+
+
+def front_domains(line, host):
+    """Domains in the config (sni / Host header) that differ from the server address.
+    Such a config may be sent through a CDN or a front domain, so the address IP is not the exit country.
+    REALITY, hysteria2 and tuic always talk to the address directly, so they never count as fronted."""
+    try:
+        scheme = line.split("://", 1)[0]
+        if scheme in ("hysteria2", "hy2", "hysteria", "tuic"):
+            return set()
+        if scheme == "vmess":
+            j = json.loads(b64d(line[8:]).decode("utf-8"))
+            vals = [j.get("host", ""), j.get("sni", "")]
+        else:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(line.split("#", 1)[0]).query)
+            if q.get("security", [""])[0].lower() == "reality":
+                return set()
+            vals = [q.get("sni", [""])[0], q.get("host", [""])[0]]
+        doms = set()
+        for v in vals:
+            for d in str(v).split(","):
+                d = d.strip().lower().rstrip(".")
+                if d and d != (host or "").lower():
+                    doms.add(d)
+        return doms
+    except Exception:
+        return set()
+
+
+def same_net(a, b):
+    if a.version != b.version:
+        return False
+    if a == b:
+        return True
+    shift = 8 if a.version == 4 else 80  # same /24 (v4) or /48 (v6)
+    bits = 32 if a.version == 4 else 128
+    return (int(a) >> shift) == (int(b) >> shift) and shift < bits
 
 
 def geo_flags(lines, db=None, cf_nets=None, resolver=resolve, deadline=150):
-    """{host: flag} for servers whose own name has no flag. Never raises: on any problem it returns less."""
+    """{config line: flag} for servers whose own name has no flag, only when the country is certain:
+    the server is reached directly (not behind Cloudflare or a front domain). Never raises."""
     try:
-        hosts = sorted({host_of(l) for l in lines if not find_flag(l)} - {None, ""})
-        if not hosts:
+        cands = []
+        for l in lines:
+            if find_flag(l):
+                continue
+            h = host_of(l)
+            if h:
+                cands.append((l, h, front_domains(l, h)))
+        if not cands:
             return {}
         db = db or load_geo()
         if not db:
             return {}
         cf_nets = cf_nets if cf_nets is not None else load_cloudflare()
+        names = sorted({h for _, h, _ in cands} | {d for _, _, ds in cands for d in ds})
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=64)
-        futs = {ex.submit(resolver, h): h for h in hosts}
+        futs = {ex.submit(resolver, n): n for n in names}
         done, _ = concurrent.futures.wait(futs, timeout=deadline)
         ex.shutdown(wait=False, cancel_futures=True)
-        out = {}
+        res = {}
         for f in done:
             try:
-                ip = f.result()
+                res[futs[f]] = list(f.result() or [])
             except Exception:
+                res[futs[f]] = []
+        in_cf = lambda ip: any(ip in n for n in cf_nets if n.version == ip.version)
+        out, st = {}, {"cloudflare": 0, "fronted": 0, "unresolved": 0, "no country": 0}
+        for l, h, doms in cands:
+            ips = res.get(h) or []
+            if not ips:
+                st["unresolved"] += 1
                 continue
-            if ip is None or any(ip in n for n in cf_nets if n.version == ip.version):
+            ip = ips[0]
+            if in_cf(ip) or any(in_cf(x) for d in doms for x in res.get(d, [])):
+                st["cloudflare"] += 1
+                continue
+            # a front domain must lead to the same machine as the address, otherwise it is a CDN / front
+            if any(not any(same_net(x, y) for x in ips for y in res.get(d, [])) for d in doms):
+                st["fronted"] += 1
                 continue
             flag = cc_flag(geo_lookup(db, ip))
             if flag:
-                out[futs[f]] = flag
-        print("geo flags:", len(out), "of", len(hosts), "servers without a flag in their name", file=sys.stderr)
+                out[l] = flag
+            else:
+                st["no country"] += 1
+        print("geo flags:", len(out), "of", len(cands), "servers without a flag in their name;",
+              "left without a flag:", st, file=sys.stderr)
         return out
     except Exception as e:
         print("geo skipped:", e, file=sys.stderr)
